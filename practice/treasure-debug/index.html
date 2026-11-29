@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>遗迹夺宝 · 回合调试</title>
+<style>
+:root{color-scheme:dark;--bg:#111719;--panel:#182023;--line:#334145;--muted:#a6b4b7;--text:#eef2ee;--player:#a8e0d0;--thief:#eeb996;--gold:#f1d28b;--mono:Consolas,monospace}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.55 system-ui,"Microsoft YaHei",sans-serif}main{width:min(1320px,100%);margin:auto;padding:28px clamp(14px,4vw,54px) 44px}header{display:flex;align-items:end;justify-content:space-between;gap:18px;flex-wrap:wrap;margin-bottom:24px}h1,h2,p{margin:0}h1{font-family:Georgia,"Songti SC",serif;font-size:clamp(31px,5vw,52px);line-height:1.08;font-weight:650;letter-spacing:.03em}h2{font-size:17px}header p{color:var(--muted);margin-top:8px}.toolbar,.legend,.pills,.nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap}button,.file{font:inherit;border:1px solid #53696d;background:#233034;color:var(--text);padding:7px 12px;border-radius:6px;cursor:pointer}button:hover,.file:hover{background:#31454a}button:disabled{opacity:.42;cursor:default}button:focus-visible,.file:focus-within{outline:2px solid var(--player);outline-offset:3px}.file input{position:absolute;width:1px;height:1px;opacity:0}.source{padding:9px 13px;border:1px solid var(--line);background:#202829;border-radius:6px;margin-bottom:16px;color:var(--gold);overflow-wrap:anywhere}.layout{display:grid;grid-template-columns:minmax(0,1.75fr) minmax(285px,1fr);gap:16px;align-items:start}.column{display:grid;gap:16px;min-width:0}.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden;min-width:0}.card-head{padding:13px 16px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.legend{font-size:13px;color:var(--muted)}.player{color:var(--player)}.thief{color:var(--thief)}.treasure{color:var(--gold)}.map-scroll{overflow:auto}.map{min-width:545px;height:320px;position:relative;margin:10px 14px;background:radial-gradient(ellipse at center,#263538,#1a2325 70%);border-radius:6px}.map canvas{position:absolute;inset:0;width:100%;height:100%}.room{position:absolute;transform:translate(-50%,-50%);width:110px;min-height:62px;border:1px solid #627477;background:#202c2f;border-radius:7px;padding:7px;text-align:center}.room small{color:var(--muted);display:block}.pills{justify-content:center;gap:4px}.pill{display:inline-block;font-size:11px;font-weight:700;border:1px solid currentColor;border-radius:4px;padding:0 4px;white-space:nowrap}.body{padding:14px 16px}.timeline{list-style:none;margin:0;padding:0;max-height:380px;overflow:auto}.timeline button{width:100%;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;text-align:left;display:grid;grid-template-columns:52px 78px 1fr;gap:10px;align-items:baseline;padding:10px 15px}.timeline button:hover{background:#273639}.timeline button[aria-current=true]{background:#304143;box-shadow:inset 3px 0 var(--player)}.round{font:12px var(--mono);color:var(--muted)}.nav{justify-content:space-between}.nav output{color:var(--muted);font:13px var(--mono)}dl{display:grid;grid-template-columns:86px minmax(0,1fr);gap:8px 10px;margin:0}dt{color:var(--muted)}dd{margin:0;overflow-wrap:anywhere}.changes{padding-left:21px;margin:0}.changes li+li{margin-top:5px}.plan{padding-left:23px;margin:9px 0 0;font:13px/1.7 var(--mono);overflow-wrap:anywhere}.note{color:var(--muted);font-size:13px;overflow-wrap:anywhere}.state-label{color:var(--gold);font-size:13px}@media(max-width:850px){.layout{grid-template-columns:1fr}.map{height:290px}}
+</style>
+<main>
+  <header>
+    <div><h1>遗迹夺宝</h1><p>逐步查看玩家行动、小偷行动和重新规划。</p></div>
+    <div class="toolbar">
+      <button id="demo">示例回放</button>
+      <label class="file">导入轨迹<input id="file" type="file" accept=".ndjson,.jsonl,.txt"></label>
+      <button id="live">连接实时轨迹</button>
+    </div>
+  </header>
+  <p class="source" id="source" role="status"></p>
+  <div class="layout">
+    <div class="column">
+      <section class="card">
+        <div class="card-head"><h2>遗迹地图</h2><div class="legend"><span class="player">● 玩家</span><span class="thief">● 小偷</span><span class="treasure">● 宝藏</span></div></div>
+        <div class="map-scroll"><div class="map" id="map"><canvas aria-hidden="true"></canvas></div></div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h2>行动时间线</h2><div class="nav"><button id="prev" aria-label="上一步">←</button><output id="position"></output><button id="next" aria-label="下一步">→</button></div></div>
+        <ol class="timeline" id="timeline"></ol>
+      </section>
+    </div>
+    <div class="column">
+      <section class="card">
+        <div class="card-head"><h2>当前快照</h2><span id="phase" class="state-label"></span></div>
+        <div class="body"><dl id="state"></dl></div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h2>这一步改变了什么</h2></div>
+        <div class="body"><ul class="changes" id="changes"></ul></div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h2>小偷剩余计划</h2></div>
+        <div class="body"><p class="note" id="reason"></p><ol class="plan" id="plan"></ol></div>
+      </section>
+    </div>
+  </div>
+</main>
+<script>
+const sampleMap = {type:'map', rooms:[
+  {id:'main',name:'正门',x:10,y:50},{id:'hall',name:'大厅',x:29,y:50},
+  {id:'vault',name:'藏宝室',x:50,y:50},{id:'stairs',name:'楼梯',x:71,y:50},
+  {id:'side',name:'侧门',x:90,y:50},{id:'tunnel',name:'地道',x:50,y:78},
+  {id:'store',name:'储藏室',x:71,y:78}],
+  links:[['main','hall'],['hall','vault'],['vault','stairs'],['stairs','side'],['vault','tunnel'],['tunnel','store']]};
+const sample = [
+  {turn:0,phase:'start',action:'开局',player:'hall',thief:'store',treasure:'vault',inventory:[],result:'playing',goal:'拿到宝藏并离开',plan:['move(store,tunnel)','move(tunnel,vault)','take(vault)','move(vault,hall)','move(hall,main)']},
+  {turn:1,phase:'player',action:'进入藏宝室',player:'vault'},
+  {turn:1,phase:'thief',action:'储藏室 → 地道',thief:'tunnel',plan:['move(tunnel,vault)','take(vault)','move(vault,hall)','move(hall,main)']},
+  {turn:2,phase:'player',action:'拾取宝藏',treasure:'player',inventory:['宝藏']},
+  {turn:2,phase:'plan',action:'目标改变，重新规划',goal:'追捕玩家',reason:'宝藏已经归玩家，旧计划无法完成取宝目标。',plan:['move(tunnel,vault)','capture(vault)']},
+  {turn:2,phase:'thief',action:'地道 → 藏宝室',thief:'vault',plan:['capture(vault)']},
+  {turn:3,phase:'player',action:'原地等待'},
+  {turn:3,phase:'thief',action:'在藏宝室抓到玩家',result:'lost',plan:[]}
+].reduce((items, event) => [...items, {...items.at(-1), reason:'', ...event, type:'snapshot'}], []);
+
+const phases = {start:'开局',player:'玩家',thief:'小偷',plan:'规划',end:'结算'};
+const results = {playing:'进行中',won:'玩家获胜',lost:'玩家失败'};
+const byId = id => document.getElementById(id);
+let trace = {map:sampleMap, snapshots:sample};
+let selected = 0;
+let liveSession = 0;
+let liveTimer;
+let lastLiveText;
+const element = (tag, value, className) => {
+  const node = document.createElement(tag);
+  if (value !== undefined) node.textContent = value;
+  if (className) node.className = className;
+  return node;
+};
+
+function parseTrace(text) {
+  const records = text.replace(/^\uFEFF/, '').split(/\r?\n/).flatMap((line, index) => {
+    if (!line.trim()) return [];
+    try { return [JSON.parse(line)]; }
+    catch { throw new Error(`第 ${index + 1} 行不是有效的 JSON`); }
+  });
+  const [map, ...snapshots] = records;
+  if (map?.type !== 'map' || !Array.isArray(map.rooms) || !map.rooms.length || !Array.isArray(map.links)) throw new Error('缺少有效的地图记录');
+  const roomIds = new Set();
+  for (const {id, name, x, y} of map.rooms) {
+    if (typeof id !== 'string' || !id || ['player','thief'].includes(id) || roomIds.has(id) || typeof name !== 'string' || ![x,y].every(n => Number.isFinite(n) && n >= 0 && n <= 100)) throw new Error('房间编号或地图坐标无效');
+    roomIds.add(id);
+  }
+  if (!map.links.every(edge => Array.isArray(edge) && edge.length === 2 && edge.every(id => roomIds.has(id)))) throw new Error('地图通道引用了未知房间');
+  if (!snapshots.length) throw new Error('还没有行动快照');
+  const strings = value => Array.isArray(value) && value.every(item => typeof item === 'string');
+  snapshots.forEach((s, i) => {
+    if (s?.type !== 'snapshot' || !Number.isSafeInteger(s.turn) || s.turn < (snapshots[i - 1]?.turn ?? 0) || !Object.hasOwn(phases,s.phase) || !Object.hasOwn(results,s.result) || !roomIds.has(s.player) || !roomIds.has(s.thief) || !(roomIds.has(s.treasure) || ['player','thief'].includes(s.treasure)) || !strings(s.inventory) || !strings(s.plan) || typeof s.action !== 'string' || typeof s.goal !== 'string' || ('reason' in s && typeof s.reason !== 'string')) throw new Error(`第 ${i + 1} 个状态快照的字段无效`);
+  });
+  return {map, snapshots};
+}
+
+function roomName(id) { return trace.map.rooms.find(room => room.id === id)?.name ?? id; }
+function treasurePlace(id) { return id === 'player' ? '玩家持有' : id === 'thief' ? '小偷持有' : roomName(id); }
+function renderMap(s) {
+  const map = byId('map');
+  const canvas = map.querySelector('canvas');
+  map.replaceChildren(canvas);
+  const width = map.clientWidth, height = map.clientHeight, scale = window.devicePixelRatio || 1;
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(scale, scale);
+  ctx.strokeStyle = '#748c8e';
+  ctx.lineWidth = 2;
+  const rooms = new Map(trace.map.rooms.map(room => [room.id, room]));
+  for (const [from, to] of trace.map.links) {
+    const a = rooms.get(from), b = rooms.get(to);
+    ctx.beginPath(); ctx.moveTo(a.x * width / 100, a.y * height / 100); ctx.lineTo(b.x * width / 100, b.y * height / 100); ctx.stroke();
+  }
+  for (const room of rooms.values()) {
+    const node = element('div', undefined, 'room');
+    node.style.left = `${room.x}%`;
+    node.style.top = `${room.y}%`;
+    const tokens = element('div', undefined, 'pills');
+    if (s.player === room.id) tokens.append(element('span','玩家','pill player'));
+    if (s.thief === room.id) tokens.append(element('span','小偷','pill thief'));
+    if (s.treasure === room.id || (s.treasure === 'player' && s.player === room.id) || (s.treasure === 'thief' && s.thief === room.id)) tokens.append(element('span','宝藏','pill treasure'));
+    node.append(element('strong',room.name), tokens);
+    map.append(node);
+  }
+}
+
+function render() {
+  const s = trace.snapshots[selected], old = trace.snapshots[selected - 1];
+  byId('phase').textContent = `第 ${s.turn} 回合 · ${phases[s.phase]}`;
+  byId('position').textContent = `${selected + 1} / ${trace.snapshots.length}`;
+  byId('prev').disabled = selected === 0;
+  byId('next').disabled = selected === trace.snapshots.length - 1;
+  byId('timeline').replaceChildren(...trace.snapshots.map((event, index) => {
+    const item = element('li'), button = element('button');
+    button.setAttribute('aria-current', String(index === selected));
+    button.append(element('span',`第 ${event.turn} 回合`,'round'),element('span',phases[event.phase],event.phase),element('span',event.action));
+    button.addEventListener('click', () => { goto(index); byId('timeline').children[index].firstChild.focus(); });
+    item.append(button);
+    return item;
+  }));
+  const rows = [
+    ['玩家位置', t => roomName(t.player)], ['小偷位置', t => roomName(t.thief)],
+    ['宝藏归属', t => treasurePlace(t.treasure)], ['玩家背包', t => t.inventory.join('、') || '空'],
+    ['小偷目标', t => t.goal || '无'], ['游戏结果', t => results[t.result]]
+  ];
+  byId('state').replaceChildren(...rows.flatMap(([key, show]) => [element('dt',key),element('dd',show(s))]));
+  const changes = old ? rows.filter(([,show]) => show(s) !== show(old)).map(([key,show]) => `${key}　${show(old)} → ${show(s)}`) : [];
+  if (old && JSON.stringify(old.plan) !== JSON.stringify(s.plan)) changes.push(`剩余计划　${old.plan.length} 步 → ${s.plan.length} 步${old.plan.length === s.plan.length ? '（动作已替换）' : ''}`);
+  byId('changes').replaceChildren(...(changes.length ? changes : [old ? '游戏状态未变' : '开局状态']).map(value => element('li',value)));
+  byId('reason').textContent = s.reason || (s.plan.length ? '按执行顺序显示' : '没有待执行的动作');
+  byId('plan').replaceChildren(...s.plan.map(action => element('li',action)));
+  renderMap(s);
+}
+
+function goto(index) {
+  selected = Math.max(0, Math.min(trace.snapshots.length - 1, index));
+  render();
+  byId('timeline').children[selected].scrollIntoView({block:'nearest',inline:'nearest'});
+}
+
+function stopLive() {
+  liveSession++;
+  clearTimeout(liveTimer);
+  lastLiveText = undefined;
+  byId('live').textContent = '连接实时轨迹';
+}
+
+async function updateLive(session) {
+  try {
+    const response = await fetch('./trace.ndjson', {cache:'no-store',signal:AbortSignal.timeout(3000)});
+    if (!response.ok) throw new Error(`找不到 trace.ndjson（HTTP ${response.status}）`);
+    const raw = await response.text();
+    const text = raw.slice(0, raw.lastIndexOf('\n') + 1);
+    if (session !== liveSession) return;
+    if (text !== lastLiveText) {
+      const next = parseTrace(text);
+      const reset = lastLiveText === undefined || !text.startsWith(lastLiveText);
+      const followEnd = reset || selected === trace.snapshots.length - 1;
+      trace = next;
+      lastLiveText = text;
+      goto(followEnd ? next.snapshots.length - 1 : selected);
+    }
+    byId('source').textContent = '实时轨迹 · trace.ndjson · 每秒刷新';
+  } catch (error) {
+    if (session === liveSession) byId('source').textContent = `等待实时轨迹 · ${error.message} · 当前仍显示上一次可用数据`;
+  } finally {
+    if (session === liveSession) liveTimer = setTimeout(() => updateLive(session),1000);
+  }
+}
+
+byId('prev').addEventListener('click', () => goto(selected - 1));
+byId('next').addEventListener('click', () => goto(selected + 1));
+byId('demo').addEventListener('click', () => {
+  stopLive();
+  trace = {map:sampleMap, snapshots:sample};
+  byId('source').textContent = '示例回放 · 手写演示数据，未连接游戏';
+  selected = 0;
+  render();
+});
+byId('file').addEventListener('change', async ({target}) => {
+  const file = target.files[0];
+  if (!file) return;
+  stopLive();
+  const session = liveSession;
+  try {
+    const next = parseTrace(await file.text());
+    if (session !== liveSession) return;
+    trace = next;
+    byId('source').textContent = `导入轨迹 · ${file.name}`;
+    selected = 0;
+    render();
+  } catch(error) {
+    if (session === liveSession) byId('source').textContent = `导入失败 · ${error.message} · 当前仍显示上一次可用数据`;
+  } finally { target.value = ''; }
+});
+byId('live').addEventListener('click', () => {
+  if (byId('live').textContent === '停止实时刷新') {
+    stopLive();
+    byId('source').textContent = '已暂停 · 保留最后读取的数据';
+    return;
+  }
+  if (location.protocol === 'file:') {
+    byId('source').textContent = '实时模式需要本地 HTTP 服务。直接打开文件也可以导入轨迹或观看示例。';
+    return;
+  }
+  byId('live').textContent = '停止实时刷新';
+  updateLive(++liveSession);
+});
+window.addEventListener('resize', () => renderMap(trace.snapshots[selected]));
+byId('demo').click();
+</script>
+</html>

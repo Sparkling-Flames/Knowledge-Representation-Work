@@ -1,0 +1,500 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>遗迹夺宝</title>
+<link rel="stylesheet" href="ruins.css?v=16rooms">
+<main>
+  <header class="hero">
+    <div><h1>遗迹夺宝</h1><p>抢先拿到宝藏，避开小偷，从遗迹撤离。</p></div>
+  </header>
+  <div class="status-bar">
+    <p class="source" id="source" role="status"></p>
+    <div class="toolbar">
+      <label class="file">导入轨迹<input id="file" type="file" accept=".ndjson,.jsonl,.txt"></label>
+      <button class="primary" id="live">观看当前对局</button>
+    </div>
+  </div>
+  <div class="layout">
+    <div class="column">
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <div class="map-heading">
+              <h2>遗迹地图</h2>
+              <select id="replay-select" class="replay-select" aria-label="切换回放">
+                <option id="current-source" value="current" disabled hidden>当前对局</option>
+                <option value="won">胜局回放</option>
+                <option value="lost">败局回放</option>
+              </select>
+            </div>
+            <p class="topology" id="topology"></p>
+          </div>
+          <div class="legend">
+          <span class="player"><i class="portrait player" aria-hidden="true"></i>玩家</span>
+          <span class="thief"><i class="portrait thief" aria-hidden="true"></i>小偷</span>
+          <span class="treasure">◆ 宝藏</span><span class="one-way-key">→ 单向</span><span class="planned-path">小偷规划路线</span>
+          <button id="routes" aria-pressed="false">只看当前路线</button>
+        </div></div>
+        <div class="map-scroll">
+          <div class="map" id="map">
+            <canvas aria-hidden="true"></canvas>
+            <div id="rooms" class="map-layer"></div>
+            <div id="actors" class="map-layer" aria-hidden="true"></div>
+            <div id="effects" class="map-layer" aria-hidden="true"></div>
+          </div>
+        </div>
+        <p class="map-hint">左右滑动查看地图</p>
+        <div id="event" class="event" data-kind="start"><strong id="event-title"></strong><span id="event-detail"></span></div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h2>行动时间线</h2><div class="nav"><button id="prev" aria-label="上一步">←</button><output id="position"></output><button id="next" aria-label="下一步">→</button><button id="autoplay" aria-pressed="false">播放</button></div></div>
+        <ol class="timeline" id="timeline"></ol>
+      </section>
+    </div>
+    <div class="column">
+      <section class="card">
+        <div class="card-head"><h2>场上情况</h2><span id="phase" class="state-label"></span></div>
+        <div class="body"><dl id="state"></dl></div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h2>行动变化</h2></div>
+        <div class="body"><ul class="changes" id="changes"></ul></div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h2>小偷的下一步</h2></div>
+        <div class="body"><p class="note" id="reason"></p><ol class="plan" id="plan"></ol></div>
+      </section>
+    </div>
+  </div>
+</main>
+<script src="replays.js?v=three-spawns"></script>
+<script>
+const phases = {start:'开局',player:'玩家',thief:'小偷',plan:'小偷',end:'结算'};
+const results = {playing:'进行中',won:'玩家获胜',lost:'玩家失败'};
+const byId = id => document.getElementById(id);
+let trace;
+let selected = 0;
+let liveSession = 0;
+let liveTimer;
+let lastLiveText;
+let liveStatus;
+let playbackTimer;
+let playbackMode;
+const actorNodes = new Map();
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+let focusedRoutes = false;
+const element = (tag, value, className) => {
+  const node = document.createElement(tag);
+  if (value !== undefined) node.textContent = value;
+  if (className) node.className = className;
+  return node;
+};
+
+function parseTrace(text) {
+  const records = text.replace(/^\uFEFF/, '').split(/\r?\n/).flatMap((line, index) => {
+    if (!line.trim()) return [];
+    try { return [JSON.parse(line)]; }
+    catch { throw new Error(`第 ${index + 1} 行不是有效的 JSON`); }
+  });
+  return validateTrace(records);
+}
+
+function validateTrace(records) {
+  const [map, ...snapshots] = records;
+  if (map?.type !== 'map' || !Array.isArray(map.rooms) || !map.rooms.length || !Array.isArray(map.links)) throw new Error('缺少有效的地图记录');
+  const roomIds = new Set();
+  for (const {id, name, x, y} of map.rooms) {
+    if (typeof id !== 'string' || !id || ['player','thief'].includes(id) || roomIds.has(id) || typeof name !== 'string' || ![x,y].every(n => Number.isFinite(n) && n >= 0 && n <= 100)) throw new Error('房间编号或地图坐标无效');
+    roomIds.add(id);
+  }
+  const validEdges = edges => Array.isArray(edges) && edges.every(edge => Array.isArray(edge) && edge.length === 2 && edge[0] !== edge[1] && edge.every(id => roomIds.has(id)));
+  if (!validEdges(map.links) || ('oneWay' in map && !validEdges(map.oneWay))) throw new Error('地图通道无效或引用了未知房间');
+  if (!snapshots.length) throw new Error('还没有行动快照');
+  const strings = value => Array.isArray(value) && value.every(item => typeof item === 'string');
+  snapshots.forEach((s, i) => {
+    if (s?.type !== 'snapshot' || !Number.isSafeInteger(s.turn) || s.turn < (snapshots[i - 1]?.turn ?? 0) || !Object.hasOwn(phases,s.phase) || !Object.hasOwn(results,s.result) || !roomIds.has(s.player) || !roomIds.has(s.thief) || !(roomIds.has(s.treasure) || ['player','thief'].includes(s.treasure)) || !strings(s.inventory) || !strings(s.plan) || typeof s.action !== 'string' || typeof s.goal !== 'string' || ('reason' in s && typeof s.reason !== 'string')) throw new Error(`第 ${i + 1} 个状态快照的字段无效`);
+    if ('players' in s && (!Array.isArray(s.players) || !s.players.every(p => Number.isSafeInteger(p?.id) && roomIds.has(p.room)))) throw new Error(`第 ${i + 1} 个快照的队员位置无效`);
+  });
+  return {map, snapshots};
+}
+
+function roomName(id) { return trace.map.rooms.find(room => room.id === id)?.name ?? id; }
+function treasurePlace(s) {
+  if (s.treasure === 'player') return s.carrier ? `${s.carrier} 号玩家持有` : '玩家持有';
+  return s.treasure === 'thief' ? '小偷持有' : roomName(s.treasure);
+}
+function playersOf(s) { return s.players ?? [{id:1,room:s.player}]; }
+
+function treasureRoom(s) {
+  if (s.treasure === 'player') return s.player;
+  if (s.treasure === 'thief') return s.thief;
+  return s.treasure;
+}
+
+function renderMap(s, old) {
+  const map = byId('map');
+  const canvas = map.querySelector('canvas');
+  const width = map.clientWidth, height = map.clientHeight, scale = window.devicePixelRatio || 1;
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(scale, scale);
+  ctx.lineCap = 'round';
+  const rooms = new Map(trace.map.rooms.map(room => [room.id, {...room, px:room.x * width / 100, py:room.y * height / 100}]));
+  const oneWay = trace.map.oneWay ?? [];
+  byId('topology').textContent = `${rooms.size} 间房 · ${trace.map.links.length} 条双向 · ${oneWay.length} 条单向`;
+  const local = playersOf(s).find(player => player.id === (s.active ?? 1))?.room ?? s.player;
+  const passages = [
+    ...trace.map.links.map(([from,to]) => ({from,to,directed:false})),
+    ...oneWay.map(([from,to]) => ({from,to,directed:true}))
+  ];
+  const drawLink = (a, b, color, size) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = size;
+    ctx.beginPath();
+    ctx.moveTo(a.px, a.py);
+    ctx.lineTo(b.px, b.py);
+    ctx.stroke();
+  };
+  const drawArrow = (a, b, color) => {
+    const dx = b.px - a.px, dy = b.py - a.py;
+    const length = Math.hypot(dx, dy);
+    if (!length) return;
+    const ux = dx / length, uy = dy / length;
+    const x = a.px + dx * .57, y = a.py + dy * .57;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(x + ux * 8, y + uy * 8);
+    ctx.lineTo(x - ux * 6 - uy * 5, y - uy * 6 + ux * 5);
+    ctx.lineTo(x - ux * 6 + uy * 5, y - uy * 6 - ux * 5);
+    ctx.closePath();
+    ctx.fill();
+  };
+  const moved = old ? [[old.thief, s.thief, '#ffa489'], ...playersOf(s).map(actor => [playersOf(old).find(p => p.id === actor.id)?.room, actor.room, '#82e6d4'])] : [];
+  const planned = (s.result === 'playing' ? s.plan : []).map(step => /^move\(([^,]+),\s*([^)]+)\)$/.exec(step)).filter(Boolean);
+  for (const {from,to,directed} of passages) {
+    const a = rooms.get(from), b = rooms.get(to);
+    const matches = (origin, target) => (origin === from && target === to) || (!directed && origin === to && target === from);
+    const active = moved.find(([origin,target]) => matches(origin,target));
+    const ahead = planned.some(([,origin,target]) => matches(origin,target));
+    const nearby = local === from || (!directed && local === to);
+    if (focusedRoutes && !nearby && !active && !ahead) continue;
+    const color = active ? active[2] : directed ? '#dfba79' : nearby ? '#75b5a9' : '#648478';
+    drawLink(a, b, color, active ? 4 : nearby || directed ? 2 : 1.4);
+    if (ahead && !active) {
+      ctx.setLineDash([4,5]);
+      drawLink(a, b, '#f1a17d', 3);
+      ctx.setLineDash([]);
+    }
+    if (directed) drawArrow(a, b, color);
+  }
+  const actors = [];
+  const tiles = [];
+  const relic = treasureRoom(s);
+  for (const room of rooms.values()) {
+    const node = element('div', undefined, 'room');
+    node.style.left = `${room.x}%`;
+    node.style.top = `${room.y}%`;
+    if (['main','side'].includes(room.id)) node.dataset.role = 'exit';
+    if (room.id === 'vault') node.dataset.role = 'vault';
+    const tokens = element('div', undefined, 'pills');
+    const occupants = playersOf(s).filter(p => p.room === room.id).map(p => ({key:`player-${p.id}`, number:p.id, label:s.players ? `玩家 ${p.id}` : '玩家', kind:'player'}));
+    if (s.thief === room.id) occupants.push({key:'thief', label:'小偷',kind:'thief'});
+    if (relic === room.id) occupants.push({key:'treasure',mark:'◆',label:'宝藏',kind:'treasure'});
+    occupants.forEach((actor, index) => {
+      tokens.append(element('span', actor.label, `pill ${actor.kind}`));
+      const column = index % 4;
+      const count = Math.min(4, occupants.length - 4 * Math.floor(index / 4));
+      actors.push({...actor, x:room.x, y:room.y, row:Math.floor(index / 4), offset:(column - (count - 1) / 2) * 31});
+    });
+    node.append(element('strong',room.name), element('small',room.id,'room-code'), tokens);
+    tiles.push(node);
+  }
+  byId('rooms').replaceChildren(...tiles);
+  const occupied = new Set(actors.map(actor => actor.key));
+  for (const [key, node] of actorNodes) {
+    if (!occupied.has(key)) { node.remove(); actorNodes.delete(key); }
+  }
+  for (const actor of actors) {
+    let node = actorNodes.get(actor.key);
+    if (!node) {
+      node = element('span', undefined, `actor ${actor.kind}`);
+      if (actor.kind === 'treasure') node.textContent = actor.mark;
+      else {
+        node.append(element('i', undefined, `portrait ${actor.kind}`));
+        if (actor.number) node.append(element('span', actor.number, 'actor-number'));
+      }
+      actorNodes.set(actor.key, node);
+      byId('actors').append(node);
+    }
+    const number = node.querySelector('.actor-number');
+    if (number) number.hidden = playersOf(s).length < 2;
+    node.style.left = `${actor.x}%`;
+    node.style.top = `max(17px,calc(${actor.y}% - ${49 + actor.row * 31}px))`;
+    node.style.setProperty('--offset', `${actor.offset}px`);
+  }
+}
+
+function showEvent(s, old) {
+  let kind = s.phase;
+  let title = {start:'新一局',player:'玩家行动',thief:'小偷行动',plan:'重新规划',end:'对局结束'}[kind];
+  let focus = s.phase === 'player' ? playersOf(s).find(player => player.id === s.active)?.room ?? s.player : s.thief;
+  if (s.result !== 'playing' && old?.result !== s.result) {
+    kind = s.result;
+    title = s.result === 'won' ? '夺宝成功' : '撤离失败';
+    if (s.result === 'won') focus = s.player;
+  } else if (kind === 'plan' && s.goal !== old?.goal && /追捕/.test(s.goal) && !/追捕/.test(old?.goal ?? '')) {
+    kind = 'chase';
+    title = '小偷开始追捕';
+  } else if (old && s.treasure !== old.treasure && ['player','thief'].includes(s.treasure)) {
+    kind = 'pickup';
+    title = s.treasure === 'player' ? '玩家拿到宝藏' : '小偷抢走宝藏';
+    focus = treasureRoom(s);
+  }
+  byId('event').dataset.kind = kind;
+  byId('event-title').textContent = title;
+  byId('event-detail').textContent = s.reason || eventDescription(kind, s, old);
+  const layer = byId('effects');
+  layer.replaceChildren();
+  const room = trace.map.rooms.find(node => node.id === focus);
+  if (!room) return;
+  const viewport = byId('map').parentElement;
+  const position = viewport.scrollWidth * room.x / 100;
+  if (position < viewport.scrollLeft + 50 || position > viewport.scrollLeft + viewport.clientWidth - 50) {
+    viewport.scrollTo({left:position - viewport.clientWidth / 2, behavior:reducedMotion.matches ? 'instant' : 'smooth'});
+  }
+  if (reducedMotion.matches || !['won','lost','pickup','chase','plan'].includes(kind)) return;
+  const marker = element('span', undefined, 'effect-ring');
+  marker.dataset.kind = kind;
+  marker.style.left = `${room.x}%`;
+  marker.style.top = `${room.y}%`;
+  layer.append(marker);
+  if (['won','pickup'].includes(kind)) {
+    for (let index = 0; index < 12; index++) {
+      const angle = index * Math.PI / 6;
+      const distance = 54 + (index % 3) * 12;
+      const spark = element('span', undefined, 'spark');
+      spark.style.left = `${room.x}%`;
+      spark.style.top = `${room.y}%`;
+      spark.style.setProperty('--dx', `${Math.cos(angle) * distance}px`);
+      spark.style.setProperty('--dy', `${Math.sin(angle) * distance}px`);
+      layer.append(spark);
+    }
+  }
+}
+
+function eventDescription(kind, s, old) {
+  if (kind === 'won') return `宝藏已从${roomName(s.player)}带出。`;
+  if (kind === 'lost' && s.roundsLeft === 0) return '出口已封闭，宝藏没能带出来。';
+  if (kind === 'lost') return s.treasure === 'thief' ? '小偷带着宝藏离开了遗迹。' : `持宝者在${roomName(s.thief)}被小偷抓住。`;
+  if (kind === 'pickup') return `${s.treasure === 'thief' ? '小偷' : '玩家'}在${roomName(old.treasure)}拿到了宝藏。`;
+  if (s.phase === 'thief' && old && old.thief !== s.thief) return `${roomName(old.thief)} → ${roomName(s.thief)}`;
+  const actor = s.active ?? 1;
+  const from = old && playersOf(old).find(player => player.id === actor)?.room;
+  const to = playersOf(s).find(player => player.id === actor)?.room;
+  if (s.phase === 'player' && from && to && from !== to) return `${actor} 号玩家 · ${roomName(from)} → ${roomName(to)}`;
+  if (s.phase === 'player' && old?.carrier && s.carrier && old.carrier !== s.carrier) return `${old.carrier} 号玩家将宝藏交给 ${s.carrier} 号玩家。`;
+  return s.action;
+}
+
+function render() {
+  const s = trace.snapshots[selected], old = trace.snapshots[selected - 1];
+  const phaseLabel = s.phase === 'plan' ? '小偷重新规划' : phases[s.phase];
+  byId('phase').textContent = `第 ${s.turn} 局 · ${phaseLabel}`;
+  byId('position').textContent = `${selected + 1} / ${trace.snapshots.length}`;
+  byId('prev').disabled = selected === 0;
+  byId('next').disabled = selected === trace.snapshots.length - 1;
+  byId('timeline').replaceChildren(...trace.snapshots.map((event, index) => {
+    const item = element('li'), button = element('button');
+    button.setAttribute('aria-current', String(index === selected));
+    const actorStyle = event.phase === 'plan' ? 'thief' : event.phase;
+    button.append(element('span',`第 ${event.turn} 局`,'round'),element('span',phases[event.phase],actorStyle),element('span',event.action));
+    button.addEventListener('click', () => { seek(index); byId('timeline').children[index].firstChild.focus(); });
+    item.append(button);
+    return item;
+  }));
+  const rows = [
+    ['玩家位置', t => t.players ? t.players.map(p => `${p.id}号 ${roomName(p.room)}`).join(' / ') : roomName(t.player)], ['小偷位置', t => roomName(t.thief)],
+    ['宝藏归属', treasurePlace], ['玩家背包', t => t.inventory.join('、') || '空'],
+    ['小偷目标', t => t.result === 'playing' ? t.goal || '无' : '已结束'], ['游戏结果', t => results[t.result]]
+  ];
+  if (s.roundsLeft != null) rows.push(['封门倒计时', t => t.roundsLeft == null ? '未触发' : t.roundsLeft + ' 轮']);
+  byId('state').replaceChildren(...rows.flatMap(([key, show]) => [element('dt',key),element('dd',show(s))]));
+  const changes = old ? rows.filter(([,show]) => show(s) !== show(old)).map(([key,show]) => `${key}　${show(old)} → ${show(s)}`) : [];
+  if (old && JSON.stringify(old.plan) !== JSON.stringify(s.plan)) changes.push(`剩余计划　${old.plan.length} 步 → ${s.plan.length} 步${old.plan.length === s.plan.length ? '（动作已替换）' : ''}`);
+  byId('changes').replaceChildren(...(changes.length ? changes : [old ? '游戏状态未变' : '开局状态']).map(value => element('li',value)));
+  byId('reason').textContent = s.result === 'won' ? '玩家已撤离，追捕取消。' : s.result === 'lost' ? '本局结束。' : s.reason || (s.plan.length ? '' : '等待行动');
+  byId('plan').replaceChildren(...(s.result === 'playing' ? s.plan : []).map(action => element('li',action)));
+  byId('autoplay').disabled = trace.snapshots.length < 2;
+  renderMap(s, old);
+  showEvent(s, old);
+}
+
+function goto(index) {
+  selected = Math.max(0, Math.min(trace.snapshots.length - 1, index));
+  render();
+  const list = byId('timeline');
+  const item = list.children[selected];
+  const viewport = list.getBoundingClientRect();
+  const bounds = item.getBoundingClientRect();
+  if (bounds.top < viewport.top) list.scrollTop -= viewport.top - bounds.top;
+  else if (bounds.bottom > viewport.bottom) list.scrollTop += bounds.bottom - viewport.bottom;
+}
+
+function stopPlayback() {
+  clearTimeout(playbackTimer);
+  playbackMode = undefined;
+  byId('autoplay').textContent = '播放';
+  byId('autoplay').setAttribute('aria-pressed','false');
+}
+
+function seek(index) { stopPlayback(); goto(index); }
+
+function playFrames(mode) {
+  clearTimeout(playbackTimer);
+  playbackMode = mode;
+  byId('autoplay').textContent = '暂停';
+  byId('autoplay').setAttribute('aria-pressed','true');
+  const advance = () => {
+    if (selected >= trace.snapshots.length - 1) { stopPlayback(); return; }
+    goto(selected + 1);
+    if (selected < trace.snapshots.length - 1) playbackTimer = setTimeout(advance, 600);
+    else stopPlayback();
+  };
+  if (mode === 'live') advance();
+  else playbackTimer = setTimeout(advance, 600);
+}
+
+function stopLive() {
+  liveSession++;
+  clearTimeout(liveTimer);
+  lastLiveText = undefined;
+  stopPlayback();
+  byId('live').textContent = '观看当前对局';
+}
+
+async function updateLive(session) {
+  try {
+    const response = await fetch('./trace.ndjson', {cache:'no-store',signal:AbortSignal.timeout(3000)});
+    if (!response.ok) throw new Error(`找不到 trace.ndjson（HTTP ${response.status}）`);
+    const raw = await response.text();
+    const text = raw.slice(0, raw.lastIndexOf('\n') + 1);
+    if (session !== liveSession) return;
+    if (text !== lastLiveText) {
+      const next = parseTrace(text);
+      const currentRooms = recordedRuns.won[0].rooms;
+      const smallerMap = next.map.rooms.length < currentRooms.length &&
+        next.map.rooms.every(room => currentRooms.some(current => current.id === room.id));
+      if (smallerMap) {
+        stopPlayback();
+        const [map, opening] = recordedRuns.won;
+        trace = {map, snapshots:[opening]};
+        showMapSource('地图预览');
+        goto(0);
+        lastLiveText = text;
+        liveStatus = `地图预览 · 上一局有 ${next.map.rooms.length} 间房。在新版游戏中输入 start. 开始 ${currentRooms.length} 房间的新局。`;
+        byId('source').textContent = liveStatus;
+        return;
+      }
+      const reset = lastLiveText === undefined || !text.startsWith(lastLiveText);
+      const followEnd = playbackMode === 'live' || selected === trace.snapshots.length - 1;
+      trace = next;
+      showMapSource('实时对局');
+      lastLiveText = text;
+      if (reset) {
+        stopPlayback();
+        goto(next.snapshots.length - 1);
+      } else if (followEnd && playbackMode !== 'live') {
+        playFrames('live');
+      } else {
+        goto(selected);
+      }
+      liveStatus = '实时轨迹 · trace.ndjson · 每秒刷新';
+    }
+    byId('source').textContent = liveStatus;
+  } catch (error) {
+    if (session === liveSession) byId('source').textContent = `等待实时轨迹 · ${error.message} · 保留上一局面`;
+  } finally {
+    if (session === liveSession) liveTimer = setTimeout(() => updateLive(session),1000);
+  }
+}
+
+byId('prev').addEventListener('click', () => seek(selected - 1));
+byId('next').addEventListener('click', () => seek(selected + 1));
+byId('routes').addEventListener('click', event => {
+  focusedRoutes = !focusedRoutes;
+  event.currentTarget.setAttribute('aria-pressed', String(focusedRoutes));
+  event.currentTarget.textContent = focusedRoutes ? '显示全部通道' : '只看当前路线';
+  renderMap(trace.snapshots[selected], trace.snapshots[selected - 1]);
+});
+byId('autoplay').addEventListener('click', () => {
+  if (playbackMode) { stopPlayback(); return; }
+  if (selected === trace.snapshots.length - 1) goto(0);
+  playFrames('replay');
+});
+document.addEventListener('keydown', event => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.target.matches('input, select, textarea, [contenteditable]')) return;
+  if (['ArrowLeft','ArrowRight'].includes(event.key)) {
+    event.preventDefault();
+    seek(selected + (event.key === 'ArrowLeft' ? -1 : 1));
+  }
+});
+const replaySelect = byId('replay-select');
+const replayDescriptions = {
+  won:'实战回放 · 小偷从兵器库出发，玩家带宝从侧门撤离',
+  lost:'实战回放 · 小偷从竖井出发，在回音井抓住玩家'
+};
+
+function showMapSource(label) {
+  byId('current-source').textContent = label;
+  replaySelect.value = 'current';
+  replaySelect.dataset.outcome = '';
+}
+
+function openReplay(result) {
+  stopLive();
+  trace = validateTrace(recordedRuns[result]);
+  replaySelect.value = result;
+  replaySelect.dataset.outcome = result;
+  byId('source').textContent = replayDescriptions[result];
+  goto(0);
+}
+
+replaySelect.addEventListener('change', () => openReplay(replaySelect.value));
+
+byId('file').addEventListener('change', async ({target}) => {
+  const file = target.files[0];
+  if (!file) return;
+  stopLive();
+  const session = liveSession;
+  try {
+    const next = parseTrace(await file.text());
+    if (session !== liveSession) return;
+    trace = next;
+    showMapSource('导入回放');
+    byId('source').textContent = `导入轨迹 · ${file.name}`;
+    selected = 0;
+    render();
+  } catch(error) {
+    if (session === liveSession) byId('source').textContent = `导入失败 · ${error.message} · 保留上一局面`;
+  } finally { target.value = ''; }
+});
+byId('live').addEventListener('click', () => {
+  if (byId('live').textContent === '暂停跟随') {
+    stopLive();
+    byId('source').textContent = '已暂停 · 保留最后读取的数据';
+    return;
+  }
+  if (location.protocol === 'file:') {
+    byId('source').textContent = '实时模式需要本地 HTTP 服务。直接打开文件也可以导入轨迹或观看胜负回放。';
+    return;
+  }
+  byId('live').textContent = '暂停跟随';
+  updateLive(++liveSession);
+});
+window.addEventListener('resize', () => renderMap(trace.snapshots[selected], trace.snapshots[selected - 1]));
+openReplay('won');
+if (new URLSearchParams(location.search).has('live')) byId('live').click();
+</script>
+</html>
