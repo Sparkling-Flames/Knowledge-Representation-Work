@@ -1,6 +1,6 @@
 # 遗迹夺宝
 
-在本地 SWI-Prolog 终端控制玩家，Pyperplan 负责小偷的计划。支持 1 至 4 人在同一台电脑上轮流合作，队伍共享胜负。可同时打开网页逐步看地图与计划。
+在本地 SWI-Prolog 终端控制玩家，Pyperplan 生成小偷与望风者的联合计划。支持 1 至 4 人在同一台电脑上轮流合作，队伍共享胜负。可同时打开网页逐步看地图与计划。
 
 ## 运行
 
@@ -10,9 +10,11 @@
 
 ## 怎么玩
 
+默认命令 `start.` 使用随包 PDDL 的储藏室开局和正门撤离口。望风者驻守小偷的撤离口；小偷得宝后，望风者须执行 unlock，小偷才能从该出口逃脱。队伍每轮行动结束后，对手共执行一步。玩家仍可从任一出口撤离。
+
 | 命令 | 用途 |
 |---|---|
-| `start.` / `start(2).` / `start(3).` / `start(4).` | 开始对应人数的游戏，小偷随机出现在兵器库、蓄水室或竖井。 |
+| `start(1).` / `start(2).` / `start(3).` / `start(4).` | 开始对应人数的游戏，小偷随机出现在兵器库、蓄水室或竖井。 |
 | `start(2, random).` | 双人开局，小偷从同样三个房间中随机出生，撤离口也随机。支持其他人数。 |
 | `start(1, fixed).` / `start(2, fixed).` | 演示用固定开局，小偷从储藏室出发，撤离口为正门。 |
 | `look.` | 看位置、可达房间和当前行动者，不消耗行动。 |
@@ -29,8 +31,8 @@
 
 以下案例用随机种子复现特定出生点。开局指令中的逗号和句点要一起输入。
 
-- **单人通关，小偷从兵器库出发**。输入 `set_random(seed(6)), start.`，再依次输入 `go(vault).`、`take.`、`go(tunnel).`、`go(well).`、`go(mechanism).`、`go(armory).`、`go(stairs).`、`go(side).`。
-- **单人被抓，小偷从竖井出发**。输入 `set_random(seed(1)), start.`，再依次输入 `go(vault).`、`take.`、`go(tunnel).`、`go(well).`。在回音井反复输入 `wait.`，直到被抓。小偷选的路线不同，等待次数也可能不同。
+- **单人通关，小偷从兵器库出发**。输入 `set_random(seed(6)), start(1, standard).`，再依次输入 `go(vault).`、`take.`、`go(tunnel).`、`go(well).`、`go(mechanism).`、`go(armory).`、`go(stairs).`、`go(side).`。
+- **单人被抓，小偷从竖井出发**。输入 `set_random(seed(1)), start(1, standard).`，再依次输入 `go(vault).`、`take.`、`go(tunnel).`、`go(well).`。在回音井反复输入 `wait.`，直到被抓。小偷选的路线不同，等待次数也可能不同。
 - **双人交宝通关，小偷从蓄水室出发**。输入 `set_random(seed(2)), start(2).`。两人各输入一次 `go(vault).`。下一轮 1 号输入 `take.`，2 号输入 `wait.`。再下一轮 1 号输入 `pass(2).`，2 号输入 `go(hall).`。最后 1 号输入 `wait.`，2 号输入 `go(main).`。
 
 ## 网页调试
@@ -45,4 +47,4 @@
 
 ## Prolog 与 STRIPS 的分工
 
-`treasure.pl` 保存真实状态并检查行动条件。小偷先计划抢宝并撤离，持宝人或其位置变化后换成新的追捕计划。`treasure_planner.pl` 每次写入独立的临时 PDDL 问题文件，调用 Pyperplan 并读取本次 `.soln`。无解时小偷等待。`treasure-initial.pddl` 对应固定开局，`treasure-domain.pddl` 定义移动、抢宝、撤离、抓捕。
+`treasure.pl` 保存真实状态并检查行动条件。小偷先计划抢宝并撤离，持宝人或其位置变化后换成新的追捕计划。`treasure_planner.pl` 每次写入独立的临时 PDDL 问题文件，调用 Pyperplan 并读取本次 `.soln`。无解时小偷等待。`treasure-initial.pddl` 对应固定开局，`treasure-domain.pddl` 定义移动、抢宝、解锁、撤离、抓捕。

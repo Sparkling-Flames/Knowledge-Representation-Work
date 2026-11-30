@@ -50,7 +50,7 @@ connected(A, B) :- path_between(A, B) ; path_between(B, A) ; one_way(A, B).
 exit_room(main).
 exit_room(side).
 
-start :- start(1).
+start :- start(1, fixed).
 start(Count) :- start(Count, standard).
 start(Count, Mode) :-
     ( integer(Count), between(1, 4, Count), memberchk(Mode, [standard, fixed, random]) ->
@@ -65,7 +65,7 @@ begin_game(Count, Mode) :-
     ( Mode == random -> random_member(Exit, [main, side]) ; Exit = main ),
     Initial = state{turn:0, active:1, count:Count, players:Players,
                     thief:Thief, treasure:ground(vault), result:playing,
-                    deadline:0, exit:Exit, goal:escape(Exit), plan:[]},
+                    gate_ready:false, deadline:0, exit:Exit, goal:escape(Exit), plan:[]},
     compute_plan(Initial, Initial.goal, State0),
     reset_trace,
     save_game(State0),
@@ -76,9 +76,9 @@ begin_game(Count, Mode) :-
 help :-
     writeln('目标：先拿宝藏，持宝者到正门或侧门即可获胜。'),
     writeln('小偷先抢宝；玩家先拿到时，小偷转为追捕持宝者。'),
-    writeln('普通开局时，小偷随机出现在兵器库、蓄水室或竖井。'),
+    writeln('start. 固定储藏室开局；start(1, standard). 随机出生。望风者在小偷撤离口接应，得宝后为其开门。'),
     writeln('拿宝后，接下来六轮内必须到达出口；交宝不重置时限。'),
-    writeln('队员依次行动，全部队员行动完一次后，小偷行动一次。'),
+    writeln('队员依次行动，全部队员行动完一次后，对手共执行一个计划动作。'),
     writeln('go(房间). 移动｜take. 拿宝｜pass(玩家编号). 交给同室队友｜wait. 等待'),
     writeln('look. 地图与状态｜help. 命令｜start. 单人｜start(2). 多人｜halt. 退出').
 
@@ -182,6 +182,8 @@ compute_plan(S, Goal, S.put(_{goal:Goal, plan:Plan})) :-
 goal_predicate(escape(_), escaped).
 goal_predicate(chase(_, _), captured).
 planning_fact(S, _, at(S.thief)).
+planning_fact(S, _, 'lookout-at'(S.exit)).
+planning_fact(S, _, 'gate-ready'(S.exit)) :- S.gate_ready == true.
 planning_fact(S, _, 'exit-at'(S.exit)).
 planning_fact(_, _, link(From, To)) :- connected(From, To).
 planning_fact(S, _, 'treasure-at'(Room)) :- S.treasure = ground(Room).
@@ -192,13 +194,17 @@ apply_thief(move(From, To), S, S.put(thief, To)) :-
     From == S.thief, connected(From, To).
 apply_thief(steal(Room), S, S.put(treasure, thief)) :-
     Room == S.thief, S.treasure == ground(Room).
+apply_thief(unlock(Room), S, S.put(gate_ready,true)) :-
+    Room == S.exit, S.treasure == thief, S.gate_ready == false.
 apply_thief(escape(Room), S, S.put(result, lost)) :-
-    Room == S.thief, Room == S.exit, S.treasure == thief.
+    Room == S.thief, Room == S.exit, S.treasure == thief, S.gate_ready == true.
 apply_thief(capture(Room), S, S.put(result, lost)) :-
     Room == S.thief, S.treasure = player(Id), memberchk(Id-Room, S.players).
 
 action_event(Action, Changed, Rest, [event(Final, thief, Text, '')], Final) :-
-    Final = Changed.put(plan, Rest), format(string(Text), '小偷：~w', [Action]).
+    Final = Changed.put(plan, Rest),
+    ( Action = unlock(Room) -> format(string(Text), '望风者在 ~w 为小偷解锁撤离门', [Room])
+    ; format(string(Text), '小偷：~w', [Action]) ).
 
 save_game(State) :- transaction((retractall(game(_)), assertz(game(State)))).
 show_error(Error) :- print_message(error, Error), writeln('本次操作未完成，请检查上面的错误。').
@@ -226,7 +232,7 @@ emit(S, Phase, Text, Reason) :-
     ( S.treasure = player(Holder) -> CarrierId = Holder ; CarrierId = null ),
     ( S.deadline > 0 -> remaining_rounds(S, Left) ; Left = null ),
     record_snapshot(Stream, _{turn:S.turn, phase:Phase, action:Text,
-        roundsLeft:Left, player:Position, thief:S.thief, treasure:Location, inventory:Bag,
+        lookout:S.exit, gateReady:S.gate_ready, roundsLeft:Left, player:Position, thief:S.thief, treasure:Location, inventory:Bag,
         players:Players, active:S.active, carrier:CarrierId, result:S.result,
         goal:Goal, plan:Plan, reason:Reason}).
 

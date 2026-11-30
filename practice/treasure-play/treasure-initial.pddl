@@ -1,7 +1,7 @@
 (define (problem treasure-round) (:domain treasure-ruins)
   (:objects main hall vault stairs side tunnel store gallery sanctum archive armory cistern
     crypt well mechanism shaft)
-  (:init (at store) (exit-at main) (treasure-at vault)
+  (:init (at store) (lookout-at main) (exit-at main) (treasure-at vault)
     (link main hall) (link hall main)
     (link hall vault) (link vault hall)
     (link vault stairs) (link stairs vault)

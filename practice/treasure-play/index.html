@@ -62,7 +62,7 @@
         <div class="body"><ul class="changes" id="changes"></ul></div>
       </section>
       <section class="card">
-        <div class="card-head"><h2>小偷的下一步</h2></div>
+        <div class="card-head"><h2>对手的联合计划</h2></div>
         <div class="body"><p class="note" id="reason"></p><ol class="plan" id="plan"></ol></div>
       </section>
     </div>
@@ -200,6 +200,7 @@ function renderMap(s, old) {
     if (room.id === 'vault') node.dataset.role = 'vault';
     const tokens = element('div', undefined, 'pills');
     const occupants = playersOf(s).filter(p => p.room === room.id).map(p => ({key:`player-${p.id}`, number:p.id, label:s.players ? `玩家 ${p.id}` : '玩家', kind:'player'}));
+    if (s.lookout === room.id) occupants.push({key:'lookout',label:'望风者',kind:'thief'});
     if (s.thief === room.id) occupants.push({key:'thief', label:'小偷',kind:'thief'});
     if (relic === room.id) occupants.push({key:'treasure',mark:'◆',label:'宝藏',kind:'treasure'});
     occupants.forEach((actor, index) => {
@@ -239,6 +240,7 @@ function renderMap(s, old) {
 function showEvent(s, old) {
   let kind = s.phase;
   let title = {start:'新一局',player:'玩家行动',thief:'小偷行动',plan:'重新规划',end:'对局结束'}[kind];
+  if (s.gateReady && !old?.gateReady) title = '望风者解锁撤离门';
   let focus = s.phase === 'player' ? playersOf(s).find(player => player.id === s.active)?.room ?? s.player : s.thief;
   if (s.result !== 'playing' && old?.result !== s.result) {
     kind = s.result;
